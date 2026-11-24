@@ -1342,16 +1342,30 @@ async function refreshBoardData(btn){
   if (btn) btn.classList.remove('spin');
   toast('Data ter-update');
 }
+/* Supabase (PostgREST) cuma ngembaliin MAKSIMAL 1000 baris per request. Dulu loadAll() ambil sekali
+   jalan, jadi begitu content_rows tembus >1000 baris, konten dengan tanggal upload paling baru kepotong
+   & "hilang" tiap refresh (padahal datanya aman di database) — plus ensureDayTemplate() jadi ngira
+   tanggalnya kosong & bikin baris preset dobel terus. Sekarang diambil per halaman 1000 sampai habis. */
+async function fetchAllRows(build){
+  const PAGE = 1000; let all = [], from = 0;
+  for (;;) {
+    const { data, error } = await build().range(from, from + PAGE - 1);
+    if (error) return { data: all.length ? all : null, error };
+    all = all.concat(data || []);
+    if (!data || data.length < PAGE) return { data: all, error: null };
+    from += PAGE;
+  }
+}
 async function loadAll(){
   const [{data:brands}, {data:rows}, {data:comments}, {data:settings}, {data:bank}, {data:media}, {data:bankNotes}, {data:myNotes}] = await Promise.all([
     sb.from('brands').select('*').order('sort_order'),
-    sb.from('content_rows').select('*').order('upload_date'),
-    sb.from('content_comments').select('*').order('created_at'),
-    sb.from('app_settings').select('*'),
-    sb.from('content_bank').select('*').order('created_at',{ascending:false}),
-    sb.from('media_assets').select('*').order('created_at',{ascending:false}),
-    sb.from('bank_notes').select('*').order('created_at',{ascending:false}),
-    sb.from('personal_notes').select('*').order('created_at',{ascending:false}),
+    fetchAllRows(() => sb.from('content_rows').select('*').order('upload_date').order('id')),
+    fetchAllRows(() => sb.from('content_comments').select('*').order('created_at').order('id')),
+    fetchAllRows(() => sb.from('app_settings').select('*').order('key')),
+    fetchAllRows(() => sb.from('content_bank').select('*').order('created_at',{ascending:false}).order('id',{ascending:false})),
+    fetchAllRows(() => sb.from('media_assets').select('*').order('created_at',{ascending:false}).order('id',{ascending:false})),
+    fetchAllRows(() => sb.from('bank_notes').select('*').order('created_at',{ascending:false}).order('id',{ascending:false})),
+    fetchAllRows(() => sb.from('personal_notes').select('*').order('created_at',{ascending:false}).order('id',{ascending:false})),
   ]);
   db.brands = brands || [];
   db.rows = (rows||[]).map(mapRow);
