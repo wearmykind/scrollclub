@@ -1,0 +1,14 @@
+{
+  "rewrites": [
+    { "source": "/img/:path*", "destination": "https://pub-4b0734c7d2d5409d90998dcf89447862.r2.dev/:path*" }
+  ],
+  "headers": [
+    {
+      "source": "/img/:path*",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=31536000, s-maxage=31536000, immutable" },
+        { "key": "Access-Control-Allow-Origin", "value": "*" }
+      ]
+    }
+  ]
+}
