@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Salin gambar ke R2 (sementara)</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+<style>
+  body{font-family:system-ui,-apple-system,Segoe UI,sans-serif;max-width:640px;margin:40px auto;padding:0 16px;color:#1f2430;line-height:1.5}
+  h2{margin:0 0 6px}
+  .muted{color:#6b7280;font-size:14px}
+  button{margin-top:16px;padding:11px 20px;font-size:15px;font-weight:600;border:0;border-radius:10px;background:#1d5fc4;color:#fff;cursor:pointer}
+  button:disabled{opacity:.5;cursor:default}
+  #stat{margin:18px 0 8px;font-size:17px;font-weight:600}
+  pre{background:#f4f5f7;padding:12px;border-radius:10px;white-space:pre-wrap;font-size:13px;max-height:320px;overflow:auto}
+</style>
+</head>
+<body>
+<h2>Salin gambar Supabase &rarr; Cloudflare R2</h2>
+<p class="muted">Halaman sementara khusus Owner. Aman: hanya <b>menyalin</b>, tidak menghapus atau mengubah apa pun. Bisa dijalankan berulang, file yang sudah ada dilewati.</p>
+<button id="go">Mulai salin</button>
+<div id="stat">Siap.</div>
+<pre id="log"></pre>
+<script>
+const SB_URL = 'https://eveaesxnuaynyjjwczmd.supabase.co';
+const SB_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImV2ZWFlc3hudWF5bnlqandjem1kIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODc1NTUxNTQsImV4cCI6MjEwMzEzMTE1NH0.pxKxKAgvliR6axiYi52yl9awX8cWoyUFDcn9ZDTbt-E';
+const sb = supabase.createClient(SB_URL, SB_KEY);
+const $ = (id) => document.getElementById(id);
+const log = (t) => { $('log').textContent += t + '\n'; $('log').scrollTop = $('log').scrollHeight; };
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+$('go').onclick = async () => {
+  $('go').disabled = true;
+  $('log').textContent = '';
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session) {
+    $('stat').textContent = 'Belum login.';
+    log('Buka aplikasi Scroll Club, login sebagai Owner, lalu buka halaman ini lagi.');
+    $('go').disabled = false;
+    return;
+  }
+  let offset = 0, seen = 0, copied = 0, skipped = 0;
+  const failed = [];
+  const LIMIT = 6;
+  while (true) {
+    let j = null, ok = false, lastErr = '';
+    for (let t = 1; t <= 3 && !ok; t++) {
+      try {
+        const { data: { session: s } } = await sb.auth.getSession();   // token otomatis diperbarui kalau perlu
+        const r = await fetch('/api/r2', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'migrate', callerToken: s.access_token, offset, limit: LIMIT }),
+        });
+        j = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+        ok = true;
+      } catch (e) { lastErr = e.message; await sleep(1500 * t); }
+    }
+    if (!ok) {
+      $('stat').textContent = 'Berhenti karena error.';
+      log('ERROR: ' + lastErr);
+      log('Klik "Mulai salin" lagi untuk melanjutkan (file yang sudah tersalin dilewati).');
+      $('go').disabled = false;
+      return;
+    }
+    seen += j.got; copied += j.copied; skipped += j.skipped;
+    (j.failed || []).forEach(f => { failed.push(f); log('GAGAL ' + f.name + ' — ' + f.error); });
+    offset += j.got;
+    $('stat').textContent = `Diproses ${seen} file — disalin ${copied}, dilewati ${skipped}, gagal ${failed.length}`;
+    if (j.done) break;
+  }
+  if (failed.length) {
+    $('stat').textContent = `Selesai, tapi ${failed.length} file gagal (disalin ${copied}, dilewati ${skipped}).`;
+    log('Klik "Mulai salin" lagi untuk mencoba ulang file yang gagal.');
+  } else {
+    $('stat').textContent = `SELESAI. Total ${seen} file — disalin ${copied}, sudah ada ${skipped}, gagal 0.`;
+    log('Semua file sudah ada di R2.');
+  }
+  $('go').disabled = false;
+};
+</script>
+</body>
+</html>
