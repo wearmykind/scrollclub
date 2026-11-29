@@ -17,7 +17,9 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
 const R2_ACCOUNT_ID = '04ad05b30292b4c2602e8cffce812bb1';
 const R2_BUCKET = 'wmk-designs';
 const R2_HOST = `${R2_ACCOUNT_ID}.r2.cloudflarestorage.com`;
-const R2_PUBLIC_BASE = 'https://pub-4b0734c7d2d5409d90998dcf89447862.r2.dev';
+/* Alamat gambar yang disimpan di database: lewat domain Scroll Club sendiri (/img/...), diteruskan oleh
+   vercel.json ke bucket R2. Alamat r2.dev langsung diblokir di beberapa jaringan Indonesia. */
+const R2_PUBLIC_BASE = 'https://scrollclub.vercel.app/img';
 const ALLOWED_EXT = new Set(['webp', 'png', 'jpg', 'jpeg', 'gif', 'avif']);
 
 export const config = { maxDuration: 30 };
