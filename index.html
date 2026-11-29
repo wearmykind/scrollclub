@@ -2795,20 +2795,65 @@ function sbReadImage(file){
     fr.readAsDataURL(file);
   });
 }
-/* Upload file ASLI (nggak dikecilkan/dikompres) ke Supabase Storage, buat Design (Final) —
-   supaya hasil desain yang diunggah tim tetap HD/resolusi penuh, bukan cuma thumbnail kecil
-   kayak sbReadImage (yang masih dipakai buat elemen storyboard biasa/aset moodboard). */
+/* Upload desain HD (resolusi penuh, bukan thumbnail kecil kayak sbReadImage yang masih dipakai buat
+   elemen storyboard biasa/aset moodboard) ke Cloudflare R2, buat Design (Final).
+   Alurnya: minta izin unggah sementara ke /api/r2 (kunci R2 nggak pernah ada di browser) -> PUT langsung
+   ke R2. PNG/JPG dikonversi ke WebP kualitas tinggi (resolusi TETAP) biar file jauh lebih kecil.
+   Kalau R2 gagal (mis. env var belum di-set), otomatis jatuh ke Supabase Storage supaya tim nggak
+   terhenti. */
+async function toWebPIfSmaller(file){
+  try {
+    if (!/^image\/(png|jpe?g)$/i.test(file.type)) return file;
+    const bmp = await createImageBitmap(file);
+    const cv = document.createElement('canvas');
+    cv.width = bmp.width; cv.height = bmp.height;
+    cv.getContext('2d').drawImage(bmp, 0, 0);
+    if (bmp.close) bmp.close();
+    const blob = await new Promise(res => cv.toBlob(res, 'image/webp', 0.92));
+    if (blob && blob.type === 'image/webp' && blob.size < file.size) return blob;
+  } catch (e) { console.warn('konversi WebP dilewati', e); }
+  return file;
+}
+async function uploadImageToSupabaseStorage(file){
+  const ext = (file.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g,'') || 'jpg';
+  const path = `${Date.now()}-${Math.random().toString(36).slice(2,8)}.${ext}`;
+  const { error } = await sb.storage.from('designs').upload(path, file, { cacheControl: '3600', upsert: false });
+  if (error) throw error;
+  const { data } = sb.storage.from('designs').getPublicUrl(path);
+  return data?.publicUrl || null;
+}
 async function uploadImageToStorage(file){
   try {
-    const ext = (file.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g,'') || 'jpg';
-    const path = `${Date.now()}-${Math.random().toString(36).slice(2,8)}.${ext}`;
-    const { error } = await sb.storage.from('designs').upload(path, file, { cacheControl: '3600', upsert: false });
-    if (error) throw error;
-    const { data } = sb.storage.from('designs').getPublicUrl(path);
-    return data?.publicUrl || null;
+    const blob = await toWebPIfSmaller(file);
+    const contentType = blob.type || file.type || 'image/jpeg';
+    const ext = contentType === 'image/webp' ? 'webp'
+      : ((file.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g,'') || 'jpg');
+    const { data: { session } } = await sb.auth.getSession();
+    if (!session) throw new Error('sesi login tidak ditemukan');
+    const r = await fetch('/api/r2', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'presign', callerToken: session.access_token, ext }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.uploadUrl) throw new Error(j.error || ('izin unggah gagal (HTTP ' + r.status + ')'));
+    const put = await fetch(j.uploadUrl, {
+      method: 'PUT',
+      headers: { 'Content-Type': contentType, 'Cache-Control': 'public, max-age=31536000, immutable' },
+      body: blob,
+    });
+    if (!put.ok) throw new Error('unggah ke R2 gagal (HTTP ' + put.status + ')');
+    return j.publicUrl;
   } catch (e) {
-    console.error('upload desain HD gagal', e);
-    return null;
+    console.warn('Unggah ke R2 gagal, pakai Supabase Storage sementara:', e);
+    try {
+      const url = await uploadImageToSupabaseStorage(file);
+      toast('Unggah ke R2 gagal, gambar disimpan di penyimpanan cadangan');
+      return url;
+    } catch (e2) {
+      console.error('upload desain HD gagal', e2);
+      return null;
+    }
   }
 }
 function sbAddImageFile(){
