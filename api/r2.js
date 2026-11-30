@@ -21,6 +21,9 @@ const R2_HOST = `${R2_ACCOUNT_ID}.r2.cloudflarestorage.com`;
    vercel.json ke bucket R2. Alamat r2.dev langsung diblokir di beberapa jaringan Indonesia. */
 const R2_PUBLIC_BASE = 'https://scrollclub.vercel.app/img';
 const ALLOWED_EXT = new Set(['webp', 'png', 'jpg', 'jpeg', 'gif', 'avif']);
+/* Asset Media: file asli foto & video disimpan di awalan "assets/" */
+const ASSET_EXT = new Set([...ALLOWED_EXT, 'mp4', 'mov', 'webm', 'm4v']);
+const ASSET_KEY_RE = /^assets\/[0-9]{13}-[0-9a-f]{6}\.[a-z0-9]{2,5}$/;
 
 export const config = { maxDuration: 30 };
 
@@ -92,13 +95,23 @@ export default async function handler(req, res) {
     /* --- 1) Izin unggah sementara untuk satu gambar baru --- */
     if (body.action === 'presign') {
       const ext = String(body.ext || 'webp').toLowerCase().replace(/[^a-z0-9]/g, '');
-      if (!ALLOWED_EXT.has(ext)) return res.status(400).json({ error: 'Format gambar tidak didukung' });
-      const key = `${Date.now()}-${randomBytes(3).toString('hex')}.${ext}`;
+      const isAsset = body.prefix === 'assets';
+      if (!(isAsset ? ASSET_EXT : ALLOWED_EXT).has(ext)) return res.status(400).json({ error: 'Format file tidak didukung' });
+      const key = `${isAsset ? 'assets/' : ''}${Date.now()}-${randomBytes(3).toString('hex')}.${ext}`;
       return res.status(200).json({
         uploadUrl: r2Url('PUT', key, 300),
         publicUrl: `${R2_PUBLIC_BASE}/${key}`,
         key,
       });
+    }
+
+    /* --- 1b) Hapus file asli Asset Media (hanya kunci berawalan assets/) --- */
+    if (body.action === 'delete') {
+      const key = String(body.key || '');
+      if (!ASSET_KEY_RE.test(key)) return res.status(400).json({ error: 'Kunci file tidak valid' });
+      const del = await fetch(r2Url('DELETE', key, 60), { method: 'DELETE' });
+      if (!del.ok && del.status !== 404) return res.status(502).json({ error: 'Hapus di R2 gagal: HTTP ' + del.status });
+      return res.status(200).json({ ok: true });
     }
 
     /* --- 2) SEMENTARA: salin file lama Supabase -> R2 (per batch). Hanya Owner. --- */
