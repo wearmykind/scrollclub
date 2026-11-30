@@ -319,6 +319,12 @@ tr:hover td{background:var(--hover)}
 .mcard .mm{font-size:10px;color:var(--dim);margin-top:2px}
 .mcard .mx{position:absolute;top:6px;right:6px;background:rgba(255,255,255,.95);border:1px solid var(--line2);width:23px;height:23px;border-radius:7px;font-size:12px;display:none;cursor:pointer}
 .mcard:hover .mx{display:block}
+.mcard .md{position:absolute;top:6px;left:6px;background:rgba(255,255,255,.95);border:1px solid var(--line2);width:23px;height:23px;border-radius:7px;font-size:12px;display:none;cursor:pointer;z-index:2}
+.mcard:hover .md{display:block}
+.mcard .mx{z-index:2}
+.mcard .mi{position:relative}
+.mcard .mplay{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:34px;height:34px;border-radius:50%;background:rgba(0,0,0,.55);color:#fff;display:grid;place-items:center;font-size:13px;pointer-events:none}
+@media(hover:none){.mcard .mx,.mcard .md{display:block}}
 .prog{height:5px;background:var(--sunken);border-radius:20px;overflow:hidden;margin-top:10px}
 .prog>i{display:block;height:100%;background:var(--brand);width:0;transition:width .2s}
 .brandpicker{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px}
@@ -1374,7 +1380,7 @@ async function loadAll(){
   db.settings = {};
   (settings||[]).forEach(s => { db.settings[s.key] = s.value; });
   db.bank = (bank||[]).map(x=>({ id:x.id, brand:x.brand, url:x.url, note:x.note||'', ts:x.created_at }));
-  db.media = (media||[]).map(x=>({ id:x.id, brand:x.brand, url:x.url, caption:x.caption||'', folder:x.folder||'Lainnya', kind:x.kind||'foto', ts:x.created_at }));
+  db.media = (media||[]).map(x=>({ id:x.id, brand:x.brand, url:x.url, caption:x.caption||'', folder:x.folder||'Lainnya', kind:x.kind||'foto', ts:x.created_at, fileUrl:x.file_url||'', mime:x.mime||'', size:x.size_bytes||0 }));
   db.bankNotes = (bankNotes||[]).map(x=>({ id:x.id, by:x.by_name, text:x.text, ts:x.created_at }));
   db.myNotes = (myNotes||[]).map(x=>({ id:x.id, text:x.text, ts:x.created_at }));
   if (db.settings.theme && THEMES[db.settings.theme]) applyTheme(db.settings.theme, true);
@@ -2971,14 +2977,14 @@ function openAssetPicker(mode){
   $('#sheet2-wrap').innerHTML = `<div class="sheet">
     <div class="hd"><h3>Asset Media — ${esc(brandOf(brand).name)}</h3><button class="x" onclick="closeModal2()">×</button></div>
     <div class="bd">
-      ${items.length ? `<div class="assetpicker">${items.map(x=>`<div class="apitem" onclick="${mode==='sb-insert'?`pickAssetIntoSB('${esc(x.url)}')`:`window.open('${esc(x.url)}','_blank')`}"><img src="${esc(x.url)}" onerror="this.parentElement.style.display='none'"></div>`).join('')}</div>`
+      ${items.length ? `<div class="assetpicker">${items.map(x=>`<div class="apitem" onclick="${mode==='sb-insert'?`pickAssetIntoSB('${esc(x.url)}')`:`openMediaPreview(${x.id})`}"><img src="${esc(x.url)}" onerror="this.parentElement.style.display='none'"></div>`).join('')}</div>`
         : '<div class="dim" style="text-align:center;padding:20px">Belum ada asset media buat brand ini — tambahkan lewat halaman Asset Media.</div>'}
     </div>
     <div class="ft"><button class="btn g sm" onclick="closeModal2()">Tutup</button></div>
   </div>`;
   $('#modal2').style.display = 'flex';
 }
-function closeModal2(){ $('#modal2').style.display = 'none'; if (_rtPending) { _rtPending = false; renderKeepScroll(); } }
+function closeModal2(){ $('#modal2').style.display = 'none'; $('#sheet2-wrap').querySelectorAll('video').forEach(v=>{ try{ v.pause(); v.removeAttribute('src'); v.load(); }catch(e){} }); if (_rtPending) { _rtPending = false; renderKeepScroll(); } }
 function openSlidePreview(rowId, slideIdx){
   const r = db.rows.find(x=>x.id===rowId); if (!r) return;
   const slides = (r.slides||[]).filter(s=>s.elements&&s.elements.length);
@@ -3724,27 +3730,175 @@ function renderGrid(){
    ASSET MEDIA — foto/video referensi per brand, dikelompokkan per folder
    ===================================================================== */
 const MEDIA_FOLDERS = ['Foto Produk','Logo','Template','Video Mentah','Lainnya'];
+const MEDIA_MAX_BYTES = 500*1024*1024;   // batas per file (foto/video asli)
+function fmtSize(n){
+  if (!n) return '';
+  if (n < 1048576) return Math.max(1, Math.round(n/1024)) + ' KB';
+  if (n < 1073741824) return (n/1048576).toFixed(n < 10485760 ? 1 : 0) + ' MB';
+  return (n/1073741824).toFixed(1) + ' GB';
+}
+function mediaExtOf(file){
+  const n = (file.name.includes('.') ? file.name.split('.').pop() : '').toLowerCase().replace(/[^a-z0-9]/g,'');
+  if (n && n.length <= 5) return n;
+  const map = { 'video/mp4':'mp4', 'video/quicktime':'mov', 'video/webm':'webm', 'image/jpeg':'jpg', 'image/png':'png', 'image/webp':'webp', 'image/gif':'gif', 'image/avif':'avif' };
+  return map[file.type] || '';
+}
+function mediaProg(p, label){
+  const pr = $('#mediaProg'); if (!pr) return;
+  pr.style.display = 'block';
+  pr.firstElementChild.style.width = Math.max(3, Math.min(100, Math.round(p*100))) + '%';
+  const lb = $('#mediaProgLabel'); if (lb) lb.textContent = label || '';
+}
+/* Thumbnail video = satu frame dari video, dikecilkan (gagal/nggak bisa dibaca browser -> null, ikon biasa) */
+function videoThumb(file){
+  return new Promise(resolve => {
+    let done = false, url = null;
+    const fin = val => { if (done) return; done = true; if (url) URL.revokeObjectURL(url); resolve(val); };
+    try {
+      url = URL.createObjectURL(file);
+      const v = document.createElement('video');
+      v.muted = true; v.playsInline = true; v.preload = 'metadata';
+      v.onloadeddata = () => { try { v.currentTime = Math.min(1, (v.duration || 1) / 2); } catch (e) { fin(null); } };
+      v.onseeked = () => {
+        try {
+          const sc = Math.min(1, 480 / Math.max(v.videoWidth, v.videoHeight));
+          const cv = document.createElement('canvas');
+          cv.width = Math.round(v.videoWidth * sc); cv.height = Math.round(v.videoHeight * sc);
+          cv.getContext('2d').drawImage(v, 0, 0, cv.width, cv.height);
+          fin(cv.toDataURL('image/jpeg', 0.75));
+        } catch (e) { fin(null); }
+      };
+      v.onerror = () => fin(null);
+      setTimeout(() => fin(null), 8000);
+      v.src = url;
+    } catch (e) { fin(null); }
+  });
+}
+function putToR2(uploadUrl, blob, contentType, onProgress){
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open('PUT', uploadUrl);
+    x.setRequestHeader('Content-Type', contentType);
+    x.setRequestHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    x.upload.onprogress = e => { if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total); };
+    x.onload = () => (x.status >= 200 && x.status < 300) ? resolve() : reject(new Error('unggah ke R2 gagal (HTTP ' + x.status + ')'));
+    x.onerror = () => reject(new Error('koneksi ke R2 terputus'));
+    x.send(blob);
+  });
+}
+/* File ASLI (foto/video, tanpa dikonversi) -> Cloudflare R2, folder assets/. Mengembalikan alamat /img/assets/... */
+async function uploadAssetToR2(file, onProgress){
+  const ext = mediaExtOf(file);
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session) throw new Error('sesi login tidak ditemukan');
+  const r = await fetch('/api/r2', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'presign', callerToken: session.access_token, ext, prefix: 'assets' }),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || !j.uploadUrl) throw new Error(j.error || ('izin unggah gagal (HTTP ' + r.status + ')'));
+  await putToR2(j.uploadUrl, file, file.type || 'application/octet-stream', onProgress);
+  return j.publicUrl;
+}
+async function deleteAssetFile(fileUrl){
+  try {
+    const i = (fileUrl || '').indexOf('/img/assets/'); if (i < 0) return;
+    const { data: { session } } = await sb.auth.getSession(); if (!session) return;
+    await fetch('/api/r2', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'delete', callerToken: session.access_token, key: fileUrl.slice(i + 5) }),
+    });
+  } catch (e) { console.warn('hapus file asli di R2 gagal', e); }
+}
 async function uploadMediaFiles(files){
   if (!files?.length) return;
   if (!S.mediaBrand) S.mediaBrand = db.brands[0]?.id;
-  const pr = $('#mediaProg'); if (pr) { pr.style.display='block'; pr.firstElementChild.style.width='25%'; }
   const folder = (!S.mediaFolder || S.mediaFolder==='Semua') ? 'Lainnya' : S.mediaFolder;
-  for (const f of [...files]) {
+  const list = [...files];
+  let okCount = 0;
+  for (let i = 0; i < list.length; i++) {
+    const f = list[i];
     const kind = f.type.startsWith('video/') ? 'video' : 'foto';
+    const base = i / list.length, span = 1 / list.length;
+    const tag = list.length > 1 ? `(${i+1}/${list.length}) ` : '';
+    if (f.size > MEDIA_MAX_BYTES) { toast(`${f.name}: terlalu besar (maks ${fmtSize(MEDIA_MAX_BYTES)})`, true); continue; }
+    mediaProg(base + span*0.03, `${tag}${f.name} — menyiapkan…`);
     let thumb = null;
-    if (kind==='foto') thumb = await sbReadImage(f);
-    const { data, error } = await sb.from('media_assets').insert({ brand:S.mediaBrand, url: thumb||'', caption: f.name, folder, kind }).select().single();
-    if (error) { toast('Gagal upload '+f.name+': '+error.message, true); continue; }
-    db.media.unshift({ id:data.id, brand:data.brand, url:data.url, caption:data.caption, folder:data.folder, kind:data.kind, ts:data.created_at });
+    try { thumb = kind === 'foto' ? await sbReadImage(f) : await videoThumb(f); } catch (e) {}
+    let fileUrl = null, upErr = '';
+    try { fileUrl = await uploadAssetToR2(f, p => mediaProg(base + span*(0.08 + 0.92*p), `${tag}${f.name} — ${Math.round(p*100)}%`)); }
+    catch (e) { upErr = e.message || String(e); console.warn('upload file asli ke R2 gagal', e); }
+    if (!fileUrl && (kind === 'video' || !thumb)) { toast('Gagal upload ' + f.name + (upErr ? ': ' + upErr : ''), true); continue; }
+    if (!fileUrl) toast('File asli ' + f.name + ' gagal diunggah, hanya thumbnail yang disimpan', true);
+    const { data, error } = await sb.from('media_assets').insert({
+      brand: S.mediaBrand, url: thumb || '', caption: f.name, folder, kind,
+      file_url: fileUrl, mime: f.type || null, size_bytes: f.size,
+    }).select().single();
+    if (error) { toast('Gagal upload ' + f.name + ': ' + error.message, true); if (fileUrl) deleteAssetFile(fileUrl); continue; }
+    db.media.unshift({ id:data.id, brand:data.brand, url:data.url, caption:data.caption, folder:data.folder, kind:data.kind, ts:data.created_at,
+      fileUrl:data.file_url||'', mime:data.mime||'', size:data.size_bytes||0 });
+    okCount++;
   }
-  if (pr) { pr.firstElementChild.style.width='100%'; setTimeout(()=>{ pr.style.display='none'; pr.firstElementChild.style.width='0'; }, 500); }
-  toast('Media diunggah'); render();
+  mediaProg(1, '');
+  setTimeout(() => { const pr = $('#mediaProg'); if (pr) { pr.style.display = 'none'; pr.firstElementChild.style.width = '0'; } }, 500);
+  if (okCount) toast(okCount > 1 ? okCount + ' media diunggah' : 'Media diunggah');
+  render();
 }
 async function deleteMediaAsset(id){
+  const m = db.media.find(x=>x.id===id);
+  if (m && m.fileUrl && !confirm('Hapus "' + (m.caption || 'aset ini') + '" beserta file aslinya? Ini tidak bisa dibatalkan.')) return;
   const { error } = await sb.from('media_assets').delete().eq('id', id);
   if (error) return toast('Gagal hapus: '+error.message, true);
   db.media = db.media.filter(x=>x.id!==id);
   render();
+  if (m && m.fileUrl) deleteAssetFile(m.fileUrl);
+}
+/* Pratinjau ukuran penuh (foto) / putar (video) dari file asli di R2 */
+function openMediaPreview(id){
+  const m = db.media.find(x=>x.id===id); if (!m) return;
+  const full = m.fileUrl || '';
+  let body;
+  if (m.kind === 'video') {
+    body = full
+      ? `<video controls playsinline preload="metadata" ${m.url?`poster="${esc(m.url)}"`:''} src="${esc(full)}" style="width:100%;max-height:70vh;background:#000;border-radius:10px"></video>`
+      : `<div class="dim" style="text-align:center;padding:30px">File video ini tidak tersimpan (diunggah sebelum fitur penyimpanan file asli). Unggah ulang kalau perlu.</div>`;
+  } else {
+    const src = full || m.url;
+    body = src
+      ? `<div style="text-align:center"><img src="${esc(src)}" alt="" style="max-width:100%;max-height:70vh;border-radius:10px;${m.url?`background:url(${m.url}) center/contain no-repeat;`:''}"></div>`
+        + (full ? '' : `<div class="dim" style="font-size:11.5px;text-align:center;margin-top:10px">Hanya thumbnail yang tersimpan untuk aset ini (diunggah sebelum fitur penyimpanan file asli). Unggah ulang kalau perlu file aslinya.</div>`)
+      : '';
+  }
+  const meta = [m.folder||'Lainnya', fmtSize(m.size), m.ts ? fd(String(m.ts).slice(0,10)) : ''].filter(Boolean).join(' · ');
+  $('#sheet2-wrap').innerHTML = `<div class="sheet" style="width:min(900px,94vw)">
+    <div class="hd"><h3 style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:calc(100% - 40px)" title="${esc(m.caption||'')}">${esc(m.caption||'(tanpa nama)')}</h3><button class="x" onclick="closeModal2()">×</button></div>
+    <div class="bd">${body}</div>
+    <div class="ft"><span class="dim" style="font-size:11.5px;margin-right:auto">${esc(meta)}</span>
+      ${full?`<button class="btn sm" onclick="downloadMedia(${m.id})">Unduh file asli</button>`:''}
+      <button class="btn g sm" onclick="closeModal2()">Tutup</button></div>
+  </div>`;
+  $('#modal2').style.display = 'flex';
+}
+async function downloadMedia(id){
+  const m = db.media.find(x=>x.id===id);
+  if (!m || !m.fileUrl) return toast('File asli tidak tersimpan untuk aset ini', true);
+  let name = (m.caption || 'aset').trim() || 'aset';
+  const ext = (m.fileUrl.split('?')[0].split('.').pop() || '').toLowerCase();
+  if (ext && !name.toLowerCase().endsWith('.' + ext)) name = name.replace(/\.[a-z0-9]{2,5}$/i, '') + '.' + ext;
+  let sameOrigin = false;
+  try { sameOrigin = new URL(m.fileUrl, location.href).origin === location.origin; } catch (e) {}
+  const a = document.createElement('a');
+  a.download = name;
+  if (sameOrigin) { a.href = m.fileUrl; document.body.appendChild(a); a.click(); a.remove(); return; }
+  try {
+    toast('Menyiapkan unduhan…');
+    const r = await fetch(m.fileUrl); if (!r.ok) throw new Error('HTTP ' + r.status);
+    const url = URL.createObjectURL(await r.blob());
+    a.href = url; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+  } catch (e) { window.open(m.fileUrl, '_blank'); }
 }
 function renderMedia(){
   $('#ptitle').textContent = 'Asset Media';
@@ -3765,15 +3919,17 @@ function renderMedia(){
     <div class="drop" id="mediaDrop" onclick="document.getElementById('mediaFileInp').click()">
       <div style="margin-bottom:6px;display:flex;justify-content:center"><svg viewBox="0 0 24 24" style="width:22px;height:22px;stroke:currentColor;stroke-width:2;fill:none;stroke-linecap:round;stroke-linejoin:round"><path d="M12 3v12"/><path d="m7 8 5-5 5 5"/><path d="M5 21h14"/></svg></div>
       Seret file ke sini atau klik untuk pilih<br>
-      <span style="font-size:11px">JPG, PNG, WEBP, MP4 · disimpan ke folder: <b>${S.mediaFolder==='Semua'?'Lainnya':esc(S.mediaFolder)}</b></span>
+      <span style="font-size:11px">JPG, PNG, WEBP, MP4, MOV · file asli ikut tersimpan (maks 500 MB) · folder: <b>${S.mediaFolder==='Semua'?'Lainnya':esc(S.mediaFolder)}</b></span>
     </div>
     <input type="file" id="mediaFileInp" multiple accept="image/*,video/*" style="display:none" onchange="uploadMediaFiles(this.files)">
     <div class="prog" id="mediaProg" style="display:none"><i></i></div>
-    <div class="mgrid" style="margin-top:16px">${list.map(m=>`<div class="mcard">
-      <button class="mx" onclick="deleteMediaAsset(${m.id})">✕</button>
-      <div class="mi" style="${m.url?`background-image:url(${m.url})`:''}">${m.url?'':(m.kind==='video'?`<svg viewBox="0 0 24 24" style="width:22px;height:22px;stroke:currentColor;stroke-width:1.6;fill:none;stroke-linecap:round;stroke-linejoin:round"><rect x="2" y="5" width="15" height="14" rx="2"/><path d="m17 10 5-3v10l-5-3"/></svg>`:`<svg viewBox="0 0 24 24" style="width:22px;height:22px;stroke:currentColor;stroke-width:1.6;fill:none;stroke-linecap:round;stroke-linejoin:round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>`)}</div>
+    <div class="dim" id="mediaProgLabel" style="font-size:11.5px;margin-top:5px;min-height:14px"></div>
+    <div class="mgrid" style="margin-top:16px">${list.map(m=>`<div class="mcard" onclick="openMediaPreview(${m.id})" style="cursor:pointer">
+      <button class="mx" title="Hapus" onclick="event.stopPropagation();deleteMediaAsset(${m.id})">✕</button>
+      ${m.fileUrl?`<button class="md" title="Unduh file asli" onclick="event.stopPropagation();downloadMedia(${m.id})">⬇</button>`:''}
+      <div class="mi" style="${m.url?`background-image:url(${m.url})`:''}">${m.url?'':(m.kind==='video'?`<svg viewBox="0 0 24 24" style="width:22px;height:22px;stroke:currentColor;stroke-width:1.6;fill:none;stroke-linecap:round;stroke-linejoin:round"><rect x="2" y="5" width="15" height="14" rx="2"/><path d="m17 10 5-3v10l-5-3"/></svg>`:`<svg viewBox="0 0 24 24" style="width:22px;height:22px;stroke:currentColor;stroke-width:1.6;fill:none;stroke-linecap:round;stroke-linejoin:round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>`)}${m.kind==='video'&&m.url?'<span class="mplay">▶</span>':''}</div>
       <div class="mb"><div class="mn" title="${esc(m.caption||'')}">${esc(m.caption||'(tanpa nama)')}</div>
-        <div class="mm">${esc(m.folder||'Lainnya')}</div></div>
+        <div class="mm">${esc(m.folder||'Lainnya')}${m.size?' · '+fmtSize(m.size):''}${!m.fileUrl&&m.kind!=='video'?' · thumbnail saja':''}</div></div>
     </div>`).join('') || '<div class="empty" style="grid-column:1/-1;text-align:center;padding:20px">Belum ada media di folder ini.</div>'}</div>`;
   const dz = $('#mediaDrop'); if (!dz) return;
   ['dragenter','dragover'].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.add('over'); }));
