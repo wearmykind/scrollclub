@@ -21,8 +21,8 @@ const R2_HOST = `${R2_ACCOUNT_ID}.r2.cloudflarestorage.com`;
    vercel.json ke bucket R2. Alamat r2.dev langsung diblokir di beberapa jaringan Indonesia. */
 const R2_PUBLIC_BASE = 'https://scrollclub.vercel.app/img';
 const ALLOWED_EXT = new Set(['webp', 'png', 'jpg', 'jpeg', 'gif', 'avif']);
-/* Asset Media: file asli foto & video disimpan di awalan "assets/" */
-const ASSET_EXT = new Set([...ALLOWED_EXT, 'mp4', 'mov', 'webm', 'm4v']);
+/* Asset Media: file asli foto, video & dokumen disimpan di awalan "assets/" */
+const ASSET_EXT = new Set([...ALLOWED_EXT, 'mp4', 'mov', 'webm', 'm4v', 'pdf', 'xls', 'xlsx', 'csv', 'doc', 'docx', 'ppt', 'pptx', 'txt']);
 const ASSET_KEY_RE = /^assets\/[0-9]{13}-[0-9a-f]{6}\.[a-z0-9]{2,5}$/;
 
 export const config = { maxDuration: 30 };
