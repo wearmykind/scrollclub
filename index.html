@@ -3901,6 +3901,7 @@ function openMediaPreview(id){
     <div class="hd"><h3 style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:calc(100% - 40px)" title="${esc(m.caption||'')}">${esc(m.caption||'(tanpa nama)')}</h3><button class="x" onclick="closeModal2()">×</button></div>
     <div class="bd">${body}</div>
     <div class="ft"><span class="dim" style="font-size:11.5px;margin-right:auto">${esc(meta)}</span>
+      <select id="mvFolder" title="Pindah ke folder" onchange="moveMedia(${m.id}, this.value)" style="max-width:150px">${mediaFoldersFor(m.brand).map(f=>`<option value="${esc(f)}" ${(m.folder||'Lainnya')===f?'selected':''}>📁 ${esc(f)}</option>`).join('')}</select>
       ${m.kind==='catatan'?`<button class="btn sm" onclick="openNoteEditor(${m.id})">Edit catatan</button>`
         :full?`<button class="btn sm" onclick="downloadMedia(${m.id})">Unduh file asli</button>`
         :(m.url&&m.kind==='foto')?`<button class="btn sm" onclick="downloadMedia(${m.id})">Unduh thumbnail</button>`:''}
@@ -3933,6 +3934,44 @@ async function downloadMedia(id){
     setTimeout(() => URL.revokeObjectURL(url), 30000);
   } catch (e) { window.open(m.fileUrl, '_blank'); }
 }
+/* ---------- Folder buatan sendiri (per brand), disimpan di app_settings.media_folders ---------- */
+function customFolders(brand){ const m = db.settings.media_folders; return (m && Array.isArray(m[brand])) ? m[brand] : []; }
+function mediaFoldersFor(brand){
+  const set = [...MEDIA_FOLDERS, ...customFolders(brand)];
+  db.media.forEach(m => { if (m.brand===brand && m.folder && !set.includes(m.folder)) set.push(m.folder); });
+  return set;
+}
+async function addMediaFolder(){
+  const name = (prompt('Nama folder baru untuk ' + brandOf(S.mediaBrand).name + ':') || '').trim().slice(0, 40);
+  if (!name) return;
+  if (name === 'Semua' || mediaFoldersFor(S.mediaBrand).some(f => f.toLowerCase() === name.toLowerCase())) return toast('Folder "' + name + '" sudah ada', true);
+  const all = { ...(db.settings.media_folders || {}) };
+  all[S.mediaBrand] = [...customFolders(S.mediaBrand), name];
+  await saveSetting('media_folders', all);
+  S.mediaFolder = name; render();
+}
+async function deleteMediaFolder(name){
+  if (MEDIA_FOLDERS.includes(name)) return;
+  const n = db.media.filter(m => m.brand===S.mediaBrand && m.folder===name).length;
+  if (!confirm('Hapus folder "' + name + '"?' + (n ? ' ' + n + ' aset di dalamnya dipindah ke folder Lainnya (tidak ikut terhapus).' : ''))) return;
+  if (n) {
+    const { error } = await sb.from('media_assets').update({ folder: 'Lainnya' }).eq('brand', S.mediaBrand).eq('folder', name);
+    if (error) return toast('Gagal memindahkan aset: ' + error.message, true);
+    db.media.forEach(m => { if (m.brand===S.mediaBrand && m.folder===name) m.folder = 'Lainnya'; });
+  }
+  const all = { ...(db.settings.media_folders || {}) };
+  all[S.mediaBrand] = customFolders(S.mediaBrand).filter(f => f !== name);
+  await saveSetting('media_folders', all);
+  S.mediaFolder = 'Semua'; render();
+}
+async function moveMedia(id, folder){
+  const m = db.media.find(x=>x.id===id); if (!m || !folder || m.folder===folder) return;
+  const { error } = await sb.from('media_assets').update({ folder }).eq('id', id);
+  if (error) return toast('Gagal memindahkan: ' + error.message, true);
+  m.folder = folder; toast('Dipindah ke ' + folder); render();
+  const sel = $('#mvFolder'); if (sel) sel.value = folder;
+}
+
 /* ---------- Catatan (teks) di Asset Media ---------- */
 function openNoteEditor(id){
   const m = id ? db.media.find(x=>x.id===id) : null;
@@ -4010,6 +4049,7 @@ function renderMedia(){
   if (!S.mediaBrand) S.mediaBrand = db.brands[0]?.id;
   if (!S.mediaFolder) S.mediaFolder = 'Semua';
   if (!S.mediaKind) S.mediaKind = 'Semua';
+  if (S.mediaFolder !== 'Semua' && !mediaFoldersFor(S.mediaBrand).includes(S.mediaFolder)) S.mediaFolder = 'Semua';
   const b = brandOf(S.mediaBrand);
   const brandItems = db.media.filter(m=>m.brand===S.mediaBrand);
   const list = brandItems.filter(m => (S.mediaFolder==='Semua' || (m.folder||'Lainnya')===S.mediaFolder) && (S.mediaKind==='Semua' || (m.kind||'foto')===S.mediaKind));
@@ -4021,7 +4061,7 @@ function renderMedia(){
       <h3 style="margin:0;font-size:15px">Asset Media — ${esc(b.name)}</h3>
       <span class="dim" style="font-size:11.5px">${brandItems.length} aset</span>
       <div class="grow"></div>
-      <div class="chips">${['Semua',...MEDIA_FOLDERS].map(f=>`<span class="chip ${S.mediaFolder===f?'on':''}" onclick="S.mediaFolder='${f}';render()">${esc(f)}</span>`).join('')}</div>
+      <div class="chips">${['Semua',...mediaFoldersFor(S.mediaBrand)].map(f=>`<span class="chip ${S.mediaFolder===f?'on':''}" onclick="S.mediaFolder=this.dataset.f;render()" data-f="${esc(f)}">${esc(f)}</span>`).join('')}<span class="chip" onclick="addMediaFolder()">+ Folder</span>${(S.mediaFolder!=='Semua'&&!MEDIA_FOLDERS.includes(S.mediaFolder))?`<span class="chip" title="Hapus folder ini" onclick="deleteMediaFolder(S.mediaFolder)">🗑 Hapus folder</span>`:''}</div>
     </div>
     <div class="chips" style="margin:2px 0 10px">${MEDIA_KINDS.map(([k,l])=>`<span class="chip ${S.mediaKind===k?'on':''}" onclick="S.mediaKind='${k}';render()">${l}</span>`).join('')}</div>
     <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px">
