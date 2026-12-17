@@ -779,7 +779,25 @@ const DAY_LABEL = { MONDAY:'SENIN', TUESDAY:'SELASA', WEDNESDAY:'RABU', THURSDAY
    HELPER
    ===================================================================== */
 function $(sel){ return document.querySelector(sel); }
-function esc(s){ return (s??'').toString().replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+/* Foto/video disajikan dari Cloudflare Worker "wmk-media" (langsung dari R2): tidak lewat Vercel, tidak kena
+   blokir r2.dev. Alamat di database tetap ".../img/<kunci>" (tidak diubah); diterjemahkan saat ditampilkan.
+   Kalau Worker gagal, dicoba sekali lewat jalur cadangan /img di domain app ini (lihat handler 'error' di bawah). */
+const MEDIA_BASE = 'https://wmk-media.wearmykind.workers.dev';
+function mediaUrl(u){
+  if (typeof u !== 'string') return u;
+  const m = u.match(/^(?:https?:\/\/[^\/\s]+)?\/img\/([^\s]+)$/);
+  return m ? MEDIA_BASE + '/' + m[1] : u;
+}
+document.addEventListener('error', e => {
+  const t = e.target;
+  if (!t || (t.tagName !== 'IMG' && t.tagName !== 'VIDEO') || t.dataset.bk || !/^https?:$/.test(location.protocol)) return;
+  const u = t.getAttribute('src') || '';
+  if (!u.startsWith(MEDIA_BASE + '/')) return;
+  t.dataset.bk = 1;
+  t.src = location.origin + '/img/' + u.slice(MEDIA_BASE.length + 1);
+  if (t.tagName === 'VIDEO') t.load();
+}, true);
+function esc(s){ return mediaUrl((s??'').toString()).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
 function linkifyHtml(s){
   return esc(s).replace(/((?:https?:\/\/|www\.)[^\s<]+)/gi, (m)=>{
     const trailMatch = m.match(/[.,;:!?)\]]+$/);
@@ -3586,7 +3604,7 @@ async function downloadGridZip(){
     let done = 0;
     for (const it of items) {
       try {
-        const res = await fetch(it.url);
+        const res = await fetch(mediaUrl(it.url));
         const blob = await res.blob();
         const ext = (blob.type.split('/')[1] || it.url.split('.').pop() || 'jpg').split('+')[0].split(';')[0];
         zip.file(`${it.name}.${ext}`, blob);
@@ -3800,6 +3818,14 @@ function putToR2(uploadUrl, blob, contentType, onProgress){
     x.onload = () => (x.status >= 200 && x.status < 300) ? resolve() : reject(new Error('unggah ke R2 gagal (HTTP ' + x.status + ')'));
     x.onerror = () => reject(new Error('koneksi ke R2 terputus'));
     x.send(blob);
+  }).catch(async err => {
+    // Cadangan: kalau XHR gagal tanpa status HTTP (jaringan/CORS), coba lagi pakai fetch (cara yang sama dengan unggah desain)
+    if (!/terputus/.test(err.message)) throw err;
+    let r;
+    try { r = await fetch(uploadUrl, { method: 'PUT', headers: { 'Content-Type': contentType, 'Cache-Control': 'public, max-age=31536000, immutable' }, body: blob }); }
+    catch (e2) { throw new Error('koneksi ke R2 gagal (' + (e2.message || e2) + ')'); }
+    if (!r.ok) throw new Error('unggah ke R2 gagal (HTTP ' + r.status + ')');
+    if (onProgress) onProgress(1);
   });
 }
 /* File ASLI (foto/video, tanpa dikonversi) -> Cloudflare R2, folder assets/. Mengembalikan alamat /img/assets/... */
@@ -3828,10 +3854,56 @@ async function deleteAssetFile(fileUrl){
     });
   } catch (e) { console.warn('hapus file asli di R2 gagal', e); }
 }
-async function uploadMediaFiles(files){
+/* ---------- Unggah satu folder penuh (pilih folder / seret folder dari komputer) ---------- */
+async function ensureMediaFolder(name){
+  const hit = mediaFoldersFor(S.mediaBrand).find(f => f.toLowerCase() === name.toLowerCase());
+  if (hit) return hit;
+  const all = { ...(db.settings.media_folders || {}) };
+  all[S.mediaBrand] = [...customFolders(S.mediaBrand), name];
+  await saveSetting('media_folders', all);
+  return name;
+}
+/* groups: { 'NamaFolder' | '' : [File, ...] } — nama folder teratas jadi nama folder di Asset Media; subfolder digabung ke dalamnya */
+async function uploadFolderGroups(groups){
+  let skipped = 0;
+  for (const [dir, arr] of Object.entries(groups)) {
+    const ok = arr.filter(f => { const k = mediaKindOf(f); if (!k) skipped++; return k; });
+    if (!ok.length) continue;
+    let target = null;
+    if (dir) target = await ensureMediaFolder(dir.trim().slice(0, 40) || 'Lainnya');
+    if (target) S.mediaFolder = target;
+    await uploadMediaFiles(ok, target);
+  }
+  if (skipped) toast(skipped + ' file dilewati (jenis tidak didukung)');
+}
+function uploadPickedFolder(fileList){
+  const groups = {};
+  [...fileList].forEach(f => {
+    const parts = (f.webkitRelativePath || '').split('/');
+    const top = parts.length > 1 ? parts[0] : '';
+    (groups[top] ||= []).push(f);
+  });
+  uploadFolderGroups(groups);
+}
+function readAllEntries(reader){
+  return new Promise(res => { const all = []; const go = () => reader.readEntries(b => { if (!b.length) res(all); else { all.push(...b); go(); } }, () => res(all)); go(); });
+}
+async function collectEntryFiles(entry, out){
+  if (entry.isFile) { await new Promise(r => entry.file(f => { out.push(f); r(); }, r)); return; }
+  if (entry.isDirectory) for (const c of await readAllEntries(entry.createReader())) await collectEntryFiles(c, out);
+}
+async function uploadDroppedEntries(entries){
+  const groups = {};
+  for (const en of entries) {
+    const arr = []; await collectEntryFiles(en, arr);
+    (groups[en.isDirectory ? en.name : ''] ||= []).push(...arr);
+  }
+  uploadFolderGroups(groups);
+}
+async function uploadMediaFiles(files, forcedFolder){
   if (!files?.length) return;
   if (!S.mediaBrand) S.mediaBrand = db.brands[0]?.id;
-  const folder = (!S.mediaFolder || S.mediaFolder==='Semua') ? 'Lainnya' : S.mediaFolder;
+  const folder = forcedFolder || ((!S.mediaFolder || S.mediaFolder==='Semua') ? 'Lainnya' : S.mediaFolder);
   const list = [...files];
   let okCount = 0;
   for (let i = 0; i < list.length; i++) {
@@ -3849,7 +3921,7 @@ async function uploadMediaFiles(files){
     try { fileUrl = await uploadAssetToR2(f, p => mediaProg(base + span*(0.08 + 0.92*p), `${tag}${f.name} — ${Math.round(p*100)}%`)); }
     catch (e) { upErr = e.message || String(e); console.warn('upload file asli ke R2 gagal', e); }
     if (!fileUrl && (kind !== 'foto' || !thumb)) { toast('Gagal upload ' + f.name + (upErr ? ': ' + upErr : ''), true); continue; }
-    if (!fileUrl) toast('File asli ' + f.name + ' gagal diunggah, hanya thumbnail yang disimpan', true);
+    if (!fileUrl) toast('File asli ' + f.name + ' gagal diunggah (' + (upErr || 'sebab tidak diketahui') + '), hanya thumbnail yang disimpan', true);
     const { data, error } = await sb.from('media_assets').insert({
       brand: S.mediaBrand, url: thumb || '', caption: f.name, folder, kind,
       file_url: fileUrl, mime: f.type || DOC_MIME[mediaExtOf(f)] || null, size_bytes: f.size,
@@ -3921,18 +3993,19 @@ async function downloadMedia(id){
   let name = (m.caption || 'aset').trim() || 'aset';
   const ext = (m.fileUrl.split('?')[0].split('.').pop() || '').toLowerCase();
   if (ext && !name.toLowerCase().endsWith('.' + ext)) name = name.replace(/\.[a-z0-9]{2,5}$/i, '') + '.' + ext;
+  const srcUrl = mediaUrl(m.fileUrl);
   let sameOrigin = false;
-  try { sameOrigin = new URL(m.fileUrl, location.href).origin === location.origin; } catch (e) {}
+  try { sameOrigin = new URL(srcUrl, location.href).origin === location.origin; } catch (e) {}
   const a = document.createElement('a');
   a.download = name;
-  if (sameOrigin) { a.href = m.fileUrl; document.body.appendChild(a); a.click(); a.remove(); return; }
+  if (sameOrigin) { a.href = srcUrl; document.body.appendChild(a); a.click(); a.remove(); return; }
   try {
     toast('Menyiapkan unduhan…');
-    const r = await fetch(m.fileUrl); if (!r.ok) throw new Error('HTTP ' + r.status);
+    const r = await fetch(srcUrl); if (!r.ok) throw new Error('HTTP ' + r.status);
     const url = URL.createObjectURL(await r.blob());
     a.href = url; document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 30000);
-  } catch (e) { window.open(m.fileUrl, '_blank'); }
+  } catch (e) { window.open(srcUrl, '_blank'); }
 }
 /* ---------- Folder buatan sendiri (per brand), disimpan di app_settings.media_folders ---------- */
 function customFolders(brand){ const m = db.settings.media_folders; return (m && Array.isArray(m[brand])) ? m[brand] : []; }
@@ -4068,13 +4141,15 @@ function renderMedia(){
       <span class="dim" style="font-size:11.5px;display:flex;align-items:center;gap:5px">${driveIco} Google Drive:</span>
       ${links.map(l=>`<span class="chip" style="display:inline-flex;align-items:center;gap:6px"><a href="${esc(l.url)}" target="_blank" rel="noopener" style="color:inherit;text-decoration:none">${esc(l.label)} ↗</a><span title="Hapus link" style="cursor:pointer;opacity:.55" onclick="deleteDriveLink(${l.id})">✕</span></span>`).join('') || '<span class="dim" style="font-size:11.5px">belum ada link</span>'}
       <span class="chip" onclick="openDriveLinkForm()">+ Link Drive</span>
-      <span class="chip" onclick="openNoteEditor(0)" style="margin-left:auto">+ Catatan</span>
+      <span class="chip" onclick="document.getElementById('mediaDirInp').click()" style="margin-left:auto">📁 Unggah folder</span>
+      <span class="chip" onclick="openNoteEditor(0)">+ Catatan</span>
     </div>
     <div class="drop" id="mediaDrop" onclick="document.getElementById('mediaFileInp').click()">
       <div style="margin-bottom:6px;display:flex;justify-content:center"><svg viewBox="0 0 24 24" style="width:22px;height:22px;stroke:currentColor;stroke-width:2;fill:none;stroke-linecap:round;stroke-linejoin:round"><path d="M12 3v12"/><path d="m7 8 5-5 5 5"/><path d="M5 21h14"/></svg></div>
-      Seret file ke sini atau klik untuk pilih<br>
+      Seret file atau folder ke sini, atau klik untuk pilih file<br>
       <span style="font-size:11px">Foto &amp; video (maks 500 MB) · PDF, Excel, Word, PPT, CSV, TXT (maks 50 MB) · folder: <b>${S.mediaFolder==='Semua'?'Lainnya':esc(S.mediaFolder)}</b></span>
     </div>
+    <input type="file" id="mediaDirInp" webkitdirectory multiple style="display:none" onchange="uploadPickedFolder(this.files);this.value=''">
     <input type="file" id="mediaFileInp" multiple accept="image/*,video/*,.pdf,.xls,.xlsx,.csv,.doc,.docx,.ppt,.pptx,.txt" style="display:none" onchange="uploadMediaFiles(this.files)">
     <div class="prog" id="mediaProg" style="display:none"><i></i></div>
     <div class="dim" id="mediaProgLabel" style="font-size:11.5px;margin-top:5px;min-height:14px"></div>
@@ -4088,7 +4163,12 @@ function renderMedia(){
   const dz = $('#mediaDrop'); if (!dz) return;
   ['dragenter','dragover'].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.add('over'); }));
   ['dragleave','drop'].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.remove('over'); }));
-  dz.addEventListener('drop', e => uploadMediaFiles(e.dataTransfer.files));
+  dz.addEventListener('drop', e => {
+    const its = [...(e.dataTransfer.items || [])];
+    const entries = its.map(it => it.webkitGetAsEntry && it.webkitGetAsEntry()).filter(Boolean);
+    if (entries.some(en => en.isDirectory)) uploadDroppedEntries(entries);
+    else uploadMediaFiles(e.dataTransfer.files);
+  });
 }
 
 /* =====================================================================
